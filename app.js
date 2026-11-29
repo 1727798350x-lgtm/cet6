@@ -12,6 +12,12 @@ const KEY = 'cet6_progress_v1';
 const POS_KEY = 'cet6_pos_v1';   // 断点：上次看到的是哪张卡（单独存，滑动时写，体积很小）
 const CHUNK = 24;
 
+// 当前词库的元信息（写在 words.js 里）。换词库时改 words.js 的 CET6_BOOK，
+// app 会比较 book.id：变了就清掉不属于新词库的旧进度，并把断点位置重置。
+const BOOK = (typeof CET6_BOOK !== 'undefined' && CET6_BOOK)
+  ? CET6_BOOK
+  : { id: 'unknown', name: '自定义词库', total: 0, source: '' };
+
 /* ---------------- 日期工具 ---------------- */
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
 
@@ -106,6 +112,7 @@ function defaultState() {
   return {
     version: 2,
     updatedAt: '',
+    book: '',
     settings: { dailyNew: 0, fontSize: 'm', onlineAudio: true },  // dailyNew 0 = 不限；onlineAudio = 系统语音不可用时联网发音
     stats: { streak: 0, lastStudy: '', lastDay: '' },
     favs: {},
@@ -124,6 +131,7 @@ function loadState() {
     const out = {
       version: 2,
       updatedAt: s.updatedAt || '',
+      book: typeof s.book === 'string' ? s.book : '',
       settings: Object.assign({}, d.settings, s.settings || {}),
       stats: Object.assign({}, d.stats, s.stats || {}),
       favs: (s.favs && typeof s.favs === 'object') ? s.favs : {},
@@ -335,10 +343,8 @@ function boot() {
   // 系统语音不可用时的兜底：联网播放发音（有道词典音频，https，一个词约 10KB）
   function playOnline(text, seq) {
     if (seq !== audio.seq) return;
-    if (!(model.state && model.state.settings.onlineAudio)) {
-      toast('手机缺英语语音包，可在系统设置 → 文字转语音 里安装');
-      return;
-    }
+    // 关掉在线兜底、或没网/被拦截时静默跳过：切词不该弹任何提示
+    if (!(model.state && model.state.settings.onlineAudio)) return;
     try {
       if (audio.player) { try { audio.player.pause(); } catch (e) { /* 忽略 */ } }
       const a = new Audio('https://dict.youdao.com/dictvoice?audio=' + encodeURIComponent(text) + '&type=2');
@@ -346,10 +352,7 @@ function boot() {
       a.volume = 1;
       audio.player = a;
       audio.onlineStarted = false;
-      a.onerror = function () {
-        if (seq !== audio.seq) return;
-        toast('发音失败：系统语音不可用，在线发音也没连上，检查一下网络');
-      };
+      a.onerror = function () { /* 静默失败：发音不是主流程，别打断背词 */ };
       const p = a.play();
       if (p && typeof p.then === 'function') {
         p.then(function () {
@@ -430,13 +433,19 @@ function boot() {
   function testSpeak() {
     const list = (window.speechSynthesis && speechSynthesis.getVoices()) || [];
     const en = list.filter(function (v) { return /^en[-_]/i.test(v.lang); });
+    const out = $('testSpeakResult');
+    if (out) { out.hidden = true; out.textContent = ''; }
     speak('hello');
     setTimeout(function () {
       let how;
       if (audio.started) how = '系统语音正常';
       else if (audio.onlineStarted) how = '系统语音不可用，已改用在线发音';
       else how = '没发声：先检查媒体音量/静音，再到系统设置 → 文字转语音 里装英语语音包（或打开在线发音兜底）';
-      toast('语音 ' + list.length + ' 个（英文 ' + en.length + ' 个）｜' + how);
+      // 结果写在按钮下面，不弹 toast：设置面板本身已经够满，弹窗会挡住按钮
+      if (out) {
+        out.hidden = false;
+        out.textContent = '语音 ' + list.length + ' 个（英文 ' + en.length + ' 个）｜' + how;
+      }
     }, 1500);
   }
 
@@ -525,7 +534,7 @@ function boot() {
         '<div class="card__head">' +
           '<span class="card__word">' + esc(w.w) + '</span>' +
         '</div>' +
-        '<div class="card__ipa">' + esc(w.ipa) + '</div>' +
+        (w.ipa ? '<div class="card__ipa">' + esc(w.ipa) + '</div>' : '') +
         defsHTML(w) +
         (w.ex ? '<div class="card__rule"></div>' : '') +
         (w.ex ? '<div class="card__ex">' + esc(w.ex) + '</div>' : '') +
@@ -858,6 +867,32 @@ function boot() {
     goTo(idx, true);
   }
 
+  // 换词库：只保留新词库里仍存在的学习记录 / 收藏，并重置断点位置。
+  // 否则会出现「已滑过 3000 / 1228」这种跨词库的错位数字。
+  function migrateBookIfNeeded() {
+    const prev = model.state.book || '';
+    if (prev === BOOK.id) return null;
+    const valid = Object.create(null);
+    model.words.forEach(function (w) { valid[w.id] = 1; });
+    let dropped = 0;
+    for (const id in model.state.words) {
+      if (!valid[id]) { delete model.state.words[id]; dropped++; }
+    }
+    for (const id in model.state.favs) {
+      if (!valid[id]) delete model.state.favs[id];
+    }
+    const kept = learnedCount(model.state);
+    model.state.book = BOOK.id;
+    try { localStorage.removeItem(POS_KEY); } catch (e) { /* 忽略 */ }
+    save();
+    return { prev: prev, dropped: dropped, kept: kept };
+  }
+
+  function updateBookLabel() {
+    const el = $('bookName');
+    if (el) el.textContent = BOOK.name + ' · ' + model.words.length + ' 词';
+  }
+
   // 生成这一轮的队列（只含没滑过的词），并旋到上次看到的位置（断点续刷）
   // resumed：这次打开确实是接上次的位置（而不是全新开始/什么都没做过）
   function buildTodayQueue() {
@@ -1157,6 +1192,7 @@ function boot() {
     });
     model.today = todayStr();
     model.state = loadState();
+    const bookChange = migrateBookIfNeeded();
     const dn = Number(model.state.settings.dailyNew);
     model.state.settings.dailyNew = (isFinite(dn) && dn >= 0) ? Math.min(500, dn) : 0;
     document.body.dataset.fs = model.state.settings.fontSize;
@@ -1175,7 +1211,14 @@ function boot() {
 
     syncSettingsUI();
     updateFavLabel();
+    updateBookLabel();
     updateTop();
+
+    // 换词库后说明一下：旧进度里不属于新词库的词已经清掉，属于的保留
+    if (bookChange && (bookChange.prev || bookChange.kept || bookChange.dropped)) {
+      toast('已切换到《' + BOOK.name + '》 · ' + model.words.length + ' 词' +
+        (bookChange.kept ? '｜保留已学 ' + bookChange.kept + ' 词' : ''), 3200);
+    }
 
     // 存储被禁用（无痕/隐私模式）：进度注定留不住，直接说清楚
     if (!storageAvailable()) {

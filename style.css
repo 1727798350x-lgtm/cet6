@@ -442,6 +442,22 @@ body[data-fs="l"] { --fs: 1.12; }
   margin-bottom: 9px;
 }
 
+/* 「测试发音」的结果直接显示在按钮下面，不再弹 toast 挡住设置 */
+.test-result {
+  margin: 10px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+
+/* 设置里只读显示当前词库，方便确认换成了哪一本 */
+.bookname {
+  margin: 0;
+  font-size: 15px;
+  color: var(--fg);
+  line-height: 1.5;
+}
+
 .seg {
   display: grid;
   grid-auto-flow: column;
