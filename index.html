@@ -5,11 +5,11 @@
   <meta name="viewport"
         content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#0E0F13" />
-  <meta name="description" content="像刷短视频一样背六级单词：一屏一词，上下滑，滑过就算背过。" />
+  <meta name="description" content="像刷短视频一样背六级单词和词组：一屏一个，上下滑，滑过就算背过。" />
   <meta name="format-detection" content="telephone=no" />
   <title>刷六级 · 一屏一词</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%230E0F13'/%3E%3Ctext x='50' y='74' font-size='64' text-anchor='middle' fill='%23F2F3F5' font-family='Microsoft YaHei,sans-serif'%3E%E5%85%AD%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="style.css?v=20261129a" />
+  <link rel="stylesheet" href="style.css?v=20261201a" />
 </head>
 <body data-fs="m">
 
@@ -78,8 +78,9 @@
       </div>
 
       <div class="field">
-        <label>当前词库</label>
-        <p class="bookname" id="bookName">六级真题核心词汇 · 1228 词</p>
+        <label>词库（单词 / 词组，进度各自独立保存）</label>
+        <div class="seg" id="deckSeg"></div>
+        <p class="bookname" id="bookName">六级高频词汇 · 860 词</p>
       </div>
 
       <div class="field" data-setting="dailyNew">
@@ -115,7 +116,7 @@
       </div>
 
       <div class="field">
-        <button class="btn" id="favBtn">已收藏单词表</button>
+        <button class="btn" id="favBtn">已收藏（空）</button>
       </div>
 
       <div class="field field--row">
@@ -136,7 +137,7 @@
   <div class="toast" id="toast" hidden></div>
   <input type="file" id="importFile" accept="application/json,.json" hidden />
 
-  <script src="words.js?v=20261129a"></script>
-  <script src="app.js?v=20261129a"></script>
+  <script src="words.js?v=20261201a"></script>
+  <script src="app.js?v=20261201a"></script>
 </body>
 </html>

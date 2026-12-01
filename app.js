@@ -12,11 +12,35 @@ const KEY = 'cet6_progress_v1';
 const POS_KEY = 'cet6_pos_v1';   // 断点：上次看到的是哪张卡（单独存，滑动时写，体积很小）
 const CHUNK = 24;
 
-// 当前词库的元信息（写在 words.js 里）。换词库时改 words.js 的 CET6_BOOK，
-// app 会比较 book.id：变了就清掉不属于新词库的旧进度，并把断点位置重置。
-const BOOK = (typeof CET6_BOOK !== 'undefined' && CET6_BOOK)
-  ? CET6_BOOK
-  : { id: 'unknown', name: '自定义词库', total: 0, source: '' };
+// 词库写在 words.js：CET6_BOOKS = [{id,name,kind,total,source,words:[...]}, ...]。
+// 多本词库共用同一份 localStorage；条目 id 带 w: / p: 前缀，各库进度互不覆盖。
+// 兼容旧版单本词库：只有 CET6_BOOK + CET6_WORDS 时当成一本。
+function loadBooks() {
+  let raw = [];
+  if (typeof CET6_BOOKS !== 'undefined' && Array.isArray(CET6_BOOKS) && CET6_BOOKS.length) {
+    raw = CET6_BOOKS;
+  } else if (typeof CET6_BOOK !== 'undefined' && typeof CET6_WORDS !== 'undefined') {
+    raw = [Object.assign({}, CET6_BOOK, { words: CET6_WORDS })];
+  }
+  const out = [];
+  const seen = Object.create(null);
+  for (let i = 0; i < raw.length; i++) {
+    const b = raw[i];
+    if (!b || !b.id || seen[b.id]) continue;
+    const words = validateWords(b.words);
+    if (!words.length) continue;
+    seen[b.id] = 1;
+    out.push({
+      id: String(b.id),
+      name: String(b.name || '词库'),
+      kind: b.kind === 'phrase' ? 'phrase' : 'word',
+      total: words.length,
+      source: String(b.source || ''),
+      words: words
+    });
+  }
+  return out;
+}
 
 /* ---------------- 日期工具 ---------------- */
 function pad2(n) { return n < 10 ? '0' + n : '' + n; }
@@ -41,9 +65,13 @@ function markLearned(state, id, today) {
   return p;
 }
 
-// 已背过的词数（累计，不按天清零）
-function learnedCount(state) {
-  return Object.keys((state && state.words) || {}).length;
+// 已背过的词数（累计，不按天清零）。传 words 就只数这本词库里的条目。
+function learnedCount(state, words) {
+  const recs = (state && state.words) || {};
+  if (!words) return Object.keys(recs).length;
+  let n = 0;
+  for (let i = 0; i < words.length; i++) if (recs[words[i].id]) n++;
+  return n;
 }
 
 // 记录连续学习天数（同一天只算一次）
@@ -99,8 +127,15 @@ function nextFreshIds(words, state, exclude, n) {
   return res;
 }
 
-function countDoneToday(state, today) {
+function countDoneToday(state, today, words) {
   let n = 0;
+  if (words) {
+    for (let i = 0; i < words.length; i++) {
+      const p = state.words[words[i].id];
+      if (p && p.last === today) n++;
+    }
+    return n;
+  }
   for (const id in state.words) {
     if (state.words[id].last === today) n++;
   }
@@ -110,9 +145,10 @@ function countDoneToday(state, today) {
 /* ---------------- 存储 ---------------- */
 function defaultState() {
   return {
-    version: 2,
+    version: 3,
     updatedAt: '',
-    book: '',
+    book: '',        // 旧版字段：记录当时那本词库的 id，迁移用
+    deck: '',        // 当前词库 id（CET6_BOOKS[].id）
     settings: { dailyNew: 0, fontSize: 'm', onlineAudio: true },  // dailyNew 0 = 不限；onlineAudio = 系统语音不可用时联网发音
     stats: { streak: 0, lastStudy: '', lastDay: '' },
     favs: {},
@@ -129,9 +165,10 @@ function loadState() {
     if (!s || typeof s !== 'object' || !s.words || typeof s.words !== 'object') return defaultState();
     const d = defaultState();
     const out = {
-      version: 2,
+      version: 3,
       updatedAt: s.updatedAt || '',
       book: typeof s.book === 'string' ? s.book : '',
+      deck: typeof s.deck === 'string' ? s.deck : '',
       settings: Object.assign({}, d.settings, s.settings || {}),
       stats: Object.assign({}, d.stats, s.stats || {}),
       favs: (s.favs && typeof s.favs === 'object') ? s.favs : {},
@@ -175,11 +212,11 @@ function saveState(state) {
 function normalizeDefs(w, cn) {
   const out = [];
   if (Array.isArray(w.defs)) {
-    for (let i = 0; i < w.defs.length && out.length < 6; i++) {
+    for (let i = 0; i < w.defs.length && out.length < 8; i++) {
       const d = w.defs[i];
       if (!d || typeof d.p !== 'string' || !Array.isArray(d.cn)) continue;
       const senses = [];
-      for (let j = 0; j < d.cn.length && senses.length < 3; j++) {
+      for (let j = 0; j < d.cn.length && senses.length < 8; j++) {
         if (typeof d.cn[j] !== 'string') continue;
         const s = d.cn[j].trim();
         if (s) senses.push(s);
@@ -204,13 +241,15 @@ function validateWords(raw) {
     const id = String(w.id).trim();
     if (!id || seen[id]) continue;
     seen[id] = 1;
-    const cn = w.cn.map(String);
+    const cn = w.cn.map(String).slice(0, 8);
     out.push({
       id: id,
       w: String(w.w),
       ipa: w.ipa ? String(w.ipa) : '',
       pos: w.pos ? String(w.pos) : '',
       cn: cn,
+      kind: w.kind === 'phrase' ? 'phrase' : 'word',
+      note: w.note ? String(w.note) : '',
       defs: normalizeDefs(w, cn),
       ex: w.ex ? String(w.ex) : '',
       exCn: w.exCn ? String(w.exCn) : '',
@@ -239,6 +278,8 @@ function boot() {
   const toastEl = $('toast');
 
   const model = {
+    books: [],              // 全部词库（words.js 的 CET6_BOOKS）
+    book: null,             // 当前这本
     words: [],
     byId: Object.create(null),
     queue: [],
@@ -286,9 +327,14 @@ function boot() {
   }
 
   /* ---------- 断点位置（单独的小 key，切换卡片时立即写） ---------- */
+  // 每本词库各有一个断点，切到词组再从单词切回来还是原来那张。
+  function posKey() {
+    return POS_KEY + ':' + (model.book ? model.book.id : 'default');
+  }
+
   function readSavedPos() {
     try {
-      const raw = localStorage.getItem(POS_KEY);
+      const raw = localStorage.getItem(posKey());
       if (!raw) return null;
       const p = JSON.parse(raw);
       if (!p || typeof p !== 'object') return null;
@@ -308,8 +354,21 @@ function boot() {
     const w = model.byId[el.dataset.id];
     if (!w) return;
     try {
-      localStorage.setItem(POS_KEY, JSON.stringify({ id: w.id, rank: w.rank || 0 }));
+      localStorage.setItem(posKey(), JSON.stringify({ id: w.id, rank: w.rank || 0 }));
     } catch (e) { /* 忽略：弹窗在别处提示 */ }
+  }
+
+  function clearSavedPos() {
+    try {
+      const keys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.indexOf(POS_KEY) === 0) keys.push(k);
+      }
+      keys.forEach(function (k) {
+        try { localStorage.removeItem(k); } catch (e) { /* 忽略 */ }
+      });
+    } catch (e) { /* 忽略 */ }
   }
 
   /* ---------- 发音 ---------- */
@@ -452,13 +511,26 @@ function boot() {
   /* ---------- 自动发音 ---------- */
   // 换到新单词时自动读一遍；连续快速滑动只读最后停下的那个词
   let autoSpeakTimer = 0;
+  function spokenText(w) {
+    if (!w || !w.w) return '';
+    if (w.kind !== 'phrase') return w.w;
+    // 词组里的括号是可替换部分、… 是省略处，读的时候去掉；sb./sth. 读成完整单词，
+    // 免得语音引擎逐字母念 “s-b”。
+    return w.w
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/…/g, ' ')
+      .replace(/\bsb\./gi, 'somebody')
+      .replace(/\bsth\./gi, 'something')
+      .replace(/\s+/g, ' ')
+      .trim() || w.w;
+  }
   function speakCurrent() {
     clearTimeout(autoSpeakTimer);
     autoSpeakTimer = setTimeout(function () {
       const el = model.cards[model.active];
       if (!el) return;
       const w = model.byId[el.dataset.id];
-      if (w && w.w) speak(w.w);
+      if (w && w.w) speak(spokenText(w));
     }, 180);
   }
 
@@ -510,37 +582,47 @@ function boot() {
   }
 
   // 卡片上的词性块：每个词性一行（词性徽标 + 释义）。p 为空时只渲染释义、占满整行。
-  // 3 个词性以上加 --many：间距/字号略收，尽量一屏放得下；放不下时卡片内部滚动。
+  // 3 个词性以上 / 释义特别多时加 --many：间距/字号略收，尽量一屏放得下；放不下时卡片内部滚动。
   function defsHTML(w) {
     const defs = (Array.isArray(w.defs) && w.defs.length)
       ? w.defs
       : [{ p: w.pos || '', cn: w.cn || [] }];
     let rows = '';
+    let total = 0;
     for (let i = 0; i < defs.length; i++) {
       const d = defs[i] || {};
       const senses = (d.cn && d.cn.length) ? d.cn.join('；') : '';
+      total += (d.cn && d.cn.length) || 0;
       rows += '<div class="def">' +
         (d.p ? '<span class="def__pos">' + esc(d.p) + '</span>' : '') +
         '<span class="def__cn">' + esc(senses) + '</span></div>';
     }
-    return '<div class="card__defs' + (defs.length >= 3 ? ' card__defs--many' : '') + '">' +
+    const many = defs.length >= 3 || total >= 5;
+    return '<div class="card__defs' + (many ? ' card__defs--many' : '') + '">' +
       rows + '</div>';
   }
 
-  // 卡片上只保留单词 / 音标 / 释义 / 例句等正文（收藏走底部键和收藏表）
+  // 卡片上只保留单词 / 音标 / 释义 / 近义说明等正文（收藏走底部键和收藏表）
   function cardHTML(w) {
+    const isPhrase = w.kind === 'phrase';
+    let wordCls = isPhrase ? ' card__word--phrase' : '';
+    if (w.w.length > (isPhrase ? 18 : 13)) wordCls += ' card__word--long';
     return '' +
-      '<div class="card__body">' +
+      '<div class="card__body' + (isPhrase ? ' card__body--phrase' : '') + '">' +
         '<div class="card__head">' +
-          '<span class="card__word">' + esc(w.w) + '</span>' +
+          '<span class="card__word' + wordCls + '">' + esc(w.w) + '</span>' +
+          (isPhrase ? '<span class="card__kind">词组</span>' : '') +
         '</div>' +
         (w.ipa ? '<div class="card__ipa">' + esc(w.ipa) + '</div>' : '') +
         defsHTML(w) +
+        (w.note ? '<div class="card__note">' +
+          '<span class="card__note-k">近义</span>' +
+          '<span class="card__note-v">' + esc(w.note) + '</span></div>' : '') +
         (w.ex ? '<div class="card__rule"></div>' : '') +
         (w.ex ? '<div class="card__ex">' + esc(w.ex) + '</div>' : '') +
         (w.exCn ? '<div class="card__excn">' + esc(w.exCn) + '</div>' : '') +
         (w.root ? '<div class="card__root">' + esc(w.root) + '</div>' : '') +
-        relHTML(w) +
+        (isPhrase ? '' : relHTML(w)) +
       '</div>';
   }
 
@@ -563,25 +645,26 @@ function boot() {
   }
 
   /* ---------- 顶部进度 ---------- */
-  // 左上角「已滑过 137 / 5407」：滑过一张就算背过一个词，累计不按天清零。
-  // 右边「今日 8」是今天滑过的词数（同一个词一天只算一次），进度条按整个词库算。
+  // 左上角「单词 · 已滑过 137 / 860」：滑过一张就算背过一个词，累计不按天清零。
+  // 右边「今日 8」是今天滑过的词数（同一词一天只算一次），进度条按当前词库算。
   function updateTop() {
     if (model.mode === 'fav') {
       dayLabel.textContent = '收藏夹';
       return;
     }
-    const done = countDoneToday(model.state, model.today);
-    const learned = learnedCount(model.state);
+    const done = countDoneToday(model.state, model.today, model.words);
+    const learned = learnedCount(model.state, model.words);
     const total = model.words.length || 0;
-    dayLabel.textContent = '已滑过 ' + learned + ' / ' + total;
+    const deckTag = (model.book && model.book.kind === 'phrase') ? '词组' : '单词';
+    dayLabel.textContent = deckTag + ' · 已滑过 ' + learned + ' / ' + total;
     countLabel.textContent = '今日 ' + done;
     progressFill.style.width = (total ? Math.min(100, (learned / total) * 100) : 0) + '%';
   }
 
   function updateFavLabel() {
-    const n = Object.keys(model.state.favs || {}).length;
+    const n = favIds().length;
     const b = $('favBtn');
-    if (b) b.textContent = n ? '已收藏单词表（' + n + ' 个词）' : '已收藏单词表（空）';
+    if (b) b.textContent = n ? '已收藏（' + n + ' 个）' : '已收藏（空）';
     const c = $('favCount');
     if (c) c.textContent = n;
   }
@@ -827,11 +910,11 @@ function boot() {
     const box = $('favList');
     if (!box) return;
     const ids = favIds();
-    $('favTitle').textContent = ids.length ? '已收藏单词（' + ids.length + ' 个）' : '已收藏单词';
+    $('favTitle').textContent = ids.length ? '已收藏（' + ids.length + ' 个）' : '已收藏';
     const drill = $('drillFavBtn');
     if (drill) drill.hidden = (model.mode === 'fav');
     if (!ids.length) {
-      box.innerHTML = '<p class="favlist__empty">还没有收藏任何单词。在卡片下方点「☆ 收藏」，这里就会列出收藏过的词。</p>';
+      box.innerHTML = '<p class="favlist__empty">还没有收藏任何条目。在卡片下方点「☆ 收藏」，这里就会列出收藏过的词 / 词组。</p>';
       if (drill) drill.hidden = true;
       return;
     }
@@ -861,36 +944,81 @@ function boot() {
   // 点收藏表里的一行：回到队列里的那张卡
   function jumpToWord(id) {
     const idx = model.queue.indexOf(id);
-    if (idx < 0) { toast('这个词不在这次的队列里'); return; }
+    if (idx < 0) { toast('这个条目不在这次的队列里'); return; }
     closeFavList();
     while (model.rendered <= idx && model.rendered < model.queue.length) renderChunk();
     goTo(idx, true);
   }
 
-  // 换词库：只保留新词库里仍存在的学习记录 / 收藏，并重置断点位置。
-  // 否则会出现「已滑过 3000 / 1228」这种跨词库的错位数字。
-  function migrateBookIfNeeded() {
-    const prev = model.state.book || '';
-    if (prev === BOOK.id) return null;
+  // 词库迁移：旧版把进度记在扁平 id（就是单词本身）上，现在条目 id 带 w:/p: 前缀。
+  // 同一个单词在旧记录里存在就搬过来（保留已学 / 收藏），搬不了的旧词清掉；
+  // 其他词库的记录原样保留，所以单词 ↔ 词组来回切不会丢进度。
+  function prepareDecks(prevDeck) {
     const valid = Object.create(null);
-    model.words.forEach(function (w) { valid[w.id] = 1; });
+    const legacy = Object.create(null);
+    model.books.forEach(function (b) {
+      b.words.forEach(function (w) {
+        valid[w.id] = 1;
+        if (b.kind === 'word') legacy[String(w.w).toLowerCase()] = w.id;
+      });
+    });
+    const st = model.state;
+    const words = {};
+    const favs = {};
+    let migrated = 0;
     let dropped = 0;
-    for (const id in model.state.words) {
-      if (!valid[id]) { delete model.state.words[id]; dropped++; }
+    for (const id in st.words) {
+      if (valid[id]) { words[id] = st.words[id]; continue; }
+      if (legacy[id]) { words[legacy[id]] = st.words[id]; migrated++; }
+      else dropped++;
     }
-    for (const id in model.state.favs) {
-      if (!valid[id]) delete model.state.favs[id];
+    for (const id in st.favs) {
+      if (valid[id]) favs[id] = true;
+      else if (legacy[id]) { favs[legacy[id]] = true; migrated++; }
     }
-    const kept = learnedCount(model.state);
-    model.state.book = BOOK.id;
-    try { localStorage.removeItem(POS_KEY); } catch (e) { /* 忽略 */ }
+    st.words = words;
+    st.favs = favs;
+    let deck = st.deck;
+    if (!model.books.some(function (b) { return b.id === deck; })) deck = model.books[0].id;
+    st.deck = deck;
+    st.book = deck;                       // 旧字段，跟着更新
+    try { localStorage.removeItem(POS_KEY); } catch (e) { /* 旧断点不再适用 */ }
     save();
-    return { prev: prev, dropped: dropped, kept: kept };
+    return {
+      prev: prevDeck,
+      changed: prevDeck !== deck,
+      migrated: migrated,
+      dropped: dropped,
+      kept: learnedCount(st, model.words)
+    };
   }
 
   function updateBookLabel() {
     const el = $('bookName');
-    if (el) el.textContent = BOOK.name + ' · ' + model.words.length + ' 词';
+    if (!el) return;
+    const unit = model.book.kind === 'phrase' ? ' 条' : ' 词';
+    el.textContent = model.book.name + ' · ' + model.words.length + unit;
+  }
+
+  // 设置里的词库切换：两本（或多本）词库一行按钮，进度各自独立
+  function renderDeckSeg() {
+    const seg = $('deckSeg');
+    if (!seg) return;
+    seg.innerHTML = model.books.map(function (b) {
+      const on = b.id === model.book.id ? ' is-on' : '';
+      const tag = b.kind === 'phrase' ? '词组' : '单词';
+      return '<button class="seg__btn' + on + '" data-deck="' + esc(b.id) + '">' +
+        tag + ' <b>' + b.words.length + '</b></button>';
+    }).join('');
+  }
+
+  function switchDeck(id) {
+    if (!id || !model.book || id === model.book.id) return;
+    savePosNow();                          // 先记住当前这本看到哪张
+    model.state.deck = id;
+    save();
+    try { sessionStorage.setItem('cet6_deck_switched', id); } catch (e) { /* 忽略 */ }
+    location.reload();
   }
 
   // 生成这一轮的队列（只含没滑过的词），并旋到上次看到的位置（断点续刷）
@@ -921,7 +1049,7 @@ function boot() {
   function enterFav() {
     model.state.favs = model.state.favs || {};
     const ids = Object.keys(model.state.favs).filter(function (id) { return !!model.byId[id]; });
-    if (!ids.length) { toast('还没有收藏的词：在卡片下方点「☆ 收藏」'); return; }
+    if (!ids.length) { toast('还没有收藏的条目：在卡片下方点「☆ 收藏」'); return; }
     ids.sort(function (a, b) { return (model.byId[a].rank || 0) - (model.byId[b].rank || 0); });
     model.mode = 'fav';
     $('settings').hidden = true;
@@ -945,16 +1073,18 @@ function boot() {
   /* ---------- 完成页 ---------- */
   // 滑过最后一张 / 词库全部滑完时出现：告诉用户已滑过多少、还剩多少。
   function showDone() {
-    const learned = learnedCount(model.state);
+    const learned = learnedCount(model.state, model.words);
     const total = model.words.length || 0;
     const left = Math.max(0, total - learned);
-    $('doneCount').textContent = countDoneToday(model.state, model.today);
+    const isPhrase = !!(model.book && model.book.kind === 'phrase');
+    const unit = isPhrase ? '条词组' : '个词';
+    $('doneCount').textContent = countDoneToday(model.state, model.today, model.words);
     $('doneStreak').textContent = model.state.stats.streak || 0;
     $('doneLeft').textContent = left;
-    $('doneTitle').textContent = left ? '这一轮刷完了' : '词库全部刷完了';
+    $('doneTitle').textContent = left ? '这一轮刷完了' : (isPhrase ? '词组全部刷完了' : '词库全部刷完了');
     $('doneTip').textContent = left
-      ? '还有 ' + left + ' 个词没滑过。想接着刷，点下面「再学 20 个新词」；不想刷了就明天再来。'
-      : '词库里的 ' + total + ' 个词都滑过一遍了。想从头再来：齿轮 → 清空全部进度。';
+      ? '还有 ' + left + ' ' + unit + '没滑过。想接着刷，点下面「再学 20 个新词」；不想刷了就明天再来。'
+      : '这本词库的 ' + total + ' ' + unit + '都滑过一遍了。想从头再来：齿轮 → 清空全部进度。';
     $('moreBtn').hidden = left === 0;
     $('doneScreen').hidden = false;
     updateTop();
@@ -962,7 +1092,7 @@ function boot() {
 
   function moreWords(n) {
     const ids = nextFreshIds(model.words, model.state, model.queue, n);
-    if (!ids.length) { toast('词库里的词都滑过了，想重新来一遍：齿轮 → 清空全部进度'); return; }
+    if (!ids.length) { toast('这本词库都滑过了，想重新来一遍：齿轮 → 清空全部进度'); return; }
     const start = model.queue.length;
     model.queue = model.queue.concat(ids);
     save();
@@ -1014,7 +1144,7 @@ function boot() {
         }
         if (!confirm('导入会覆盖当前进度，确定吗？')) return;
         suppressFlush = true;                       // 别让 pagehide 把旧进度写回去
-        try { localStorage.removeItem(POS_KEY); } catch (e) { /* 忽略 */ }
+        clearSavedPos();
         localStorage.setItem(KEY, JSON.stringify(data));
         location.reload();
       } catch (e) {
@@ -1063,7 +1193,12 @@ function boot() {
 
   $('gearBtn').addEventListener('click', function () {
     updateFavLabel();
+    renderDeckSeg();
     $('settings').hidden = false;
+  });
+  if ($('deckSeg')) $('deckSeg').addEventListener('click', function (e) {
+    const b = e.target.closest('[data-deck]');
+    if (b) switchDeck(b.dataset.deck);
   });
   $('favBtn').addEventListener('click', openFavList);
   $('favCountBtn').addEventListener('click', openFavList);
@@ -1143,7 +1278,7 @@ function boot() {
     if (!confirm('清空所有学习进度？这个操作不能撤销，建议先导出备份。')) return;
     suppressFlush = true;                       // 别让 pagehide 把旧进度写回去
     try { localStorage.removeItem(KEY); } catch (e) { /* 忽略 */ }
-    try { localStorage.removeItem(POS_KEY); } catch (e) { /* 忽略 */ }
+    clearSavedPos();
     location.reload();
   });
 
@@ -1156,7 +1291,7 @@ function boot() {
     if (e.key === ' ' || e.key === 'Enter') {
       const el = model.cards[model.active];
       const w = el && model.byId[el.dataset.id];
-      if (w) { e.preventDefault(); speak(w.w); }
+      if (w) { e.preventDefault(); speak(spokenText(w)); }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault(); goTo(model.active + 1, true);
     } else if (e.key === 'ArrowUp') {
@@ -1170,19 +1305,29 @@ function boot() {
   /* ---------- 启动 ---------- */
   function init() {
     // words.js 用 const 声明，属于全局词法绑定，不挂在 window 上
-    const rawWords = (typeof CET6_WORDS !== 'undefined') ? CET6_WORDS : (window.CET6_WORDS || []);
-    const words = validateWords(rawWords);
-    if (!words.length) {
+    model.books = loadBooks();
+    if (!model.books.length) {
       document.body.innerHTML =
-        '<div class="fatal">词库是空的：请检查 words.js 里的 CET6_WORDS 是否存在且字段完整。</div>';
+        '<div class="fatal">词库是空的：请检查 words.js 里的 CET6_BOOKS 是否存在且字段完整。</div>';
       return;
     }
-    model.words = words;
-    words.forEach(function (w) { model.byId[w.id] = w; });
 
-    // 同义索引：释义完全相同的词
+    model.today = todayStr();
+    model.state = loadState();
+    const prevDeck = model.state.deck || model.state.book || '';
+
+    // 选当前词库：上次用的那本；没有 / 已删除就回到第一本
+    const book = model.books.filter(function (b) { return b.id === model.state.deck; })[0] || model.books[0];
+    model.book = book;
+    model.words = book.words;
+    model.byId = Object.create(null);
+    model.words.forEach(function (w) { model.byId[w.id] = w; });
+
+    const deckChange = prepareDecks(prevDeck);
+
+    // 同义索引：释义完全相同的词（只在当前词库内算，词组不串到单词）
     model.senseIndex = new Map();
-    words.forEach(function (w) {
+    model.words.forEach(function (w) {
       w.cn.forEach(function (sn) {
         if (!sn) return;
         if (!model.senseIndex.has(sn)) model.senseIndex.set(sn, []);
@@ -1190,9 +1335,7 @@ function boot() {
         if (arr.length < 60) arr.push(w);
       });
     });
-    model.today = todayStr();
-    model.state = loadState();
-    const bookChange = migrateBookIfNeeded();
+
     const dn = Number(model.state.settings.dailyNew);
     model.state.settings.dailyNew = (isFinite(dn) && dn >= 0) ? Math.min(500, dn) : 0;
     document.body.dataset.fs = model.state.settings.fontSize;
@@ -1212,12 +1355,21 @@ function boot() {
     syncSettingsUI();
     updateFavLabel();
     updateBookLabel();
+    renderDeckSeg();
     updateTop();
 
-    // 换词库后说明一下：旧进度里不属于新词库的词已经清掉，属于的保留
-    if (bookChange && (bookChange.prev || bookChange.kept || bookChange.dropped)) {
-      toast('已切换到《' + BOOK.name + '》 · ' + model.words.length + ' 词' +
-        (bookChange.kept ? '｜保留已学 ' + bookChange.kept + ' 词' : ''), 3200);
+    // 换了词库 / 从旧版单本词库迁移过来：说明保留了多少旧进度
+    let switchedTo = '';
+    try {
+      switchedTo = sessionStorage.getItem('cet6_deck_switched') || '';
+      if (switchedTo) sessionStorage.removeItem('cet6_deck_switched');
+    } catch (e) { switchedTo = ''; }
+    const unit = model.book.kind === 'phrase' ? ' 条' : ' 词';
+    if (switchedTo === model.book.id) {
+      toast('已切换到《' + model.book.name + '》 · ' + model.words.length + unit, 2600);
+    } else if (deckChange.changed && (deckChange.kept || deckChange.dropped)) {
+      toast('已换成《' + model.book.name + '》 · ' + model.words.length + unit +
+        (deckChange.kept ? '｜保留已学 ' + deckChange.kept + ' 条' : ''), 3200);
     }
 
     // 存储被禁用（无痕/隐私模式）：进度注定留不住，直接说清楚
@@ -1238,9 +1390,9 @@ function boot() {
     speakCurrent();
     // 续刷时给个明确提示：不是从头开始，是接上次
     if (model.resumed) {
-      const learned = learnedCount(model.state);
+      const learned = learnedCount(model.state, model.words);
       toast(learned > 0
-        ? ('接着上次的位置继续 · 已滑过 ' + learned + ' 词')
+        ? ('接着上次的位置继续 · 已滑过 ' + learned + ' 条')
         : '接着上次的位置继续', 2600);
     }
   }
