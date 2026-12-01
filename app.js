@@ -291,6 +291,7 @@ function boot() {
     toastTimer: 0,
     mode: 'today',
     senseIndex: null,
+    extra: Object.create(null),  // extra.js 的扩展数据（同近义 / 例句 / 同根…）
     resumed: false          // 本次打开是否接着上次的位置继续
   };
 
@@ -534,8 +535,8 @@ function boot() {
     }, 180);
   }
 
-  /* ---------- 相关词 ---------- */
-  // 同义：释义里至少一条完全相同的其他词
+  /* ---------- 扩展信息（extra.js）：同近义 / 同根 / 形近 / 例句 … ---------- */
+  // 同义兜底：词库里释义完全相同的其他词（extra.js 没带 syn 时才用）
   function synonymsOf(w) {
     if (!model.senseIndex) return [];
     const seen = Object.create(null);
@@ -552,21 +553,112 @@ function boot() {
     return out;
   }
 
-  function relRow(k, v) {
-    return '<div class="rel__row"><span class="rel__k">' + k + '</span>' +
-      '<span class="rel__v">' + esc(v.join(' · ')) + '</span></div>';
+  function extraOf(w) {
+    return (w && model.extra && model.extra[w.id]) || null;
   }
 
-  function relHTML(w) {
+  // 一组相关词：[["forsake","抛弃"]] 或 ["slapped","slapping"]
+  function pairItems(pairs) {
+    const out = [];
+    (pairs || []).forEach(function (p) {
+      if (!p) return;
+      let en = p;
+      let cn = '';
+      if (Array.isArray(p)) { en = p[0]; cn = p[1] || ''; }
+      if (!en) return;
+      out.push('<span class="ri"><span class="ri__w">' + esc(en) + '</span>' +
+        (cn ? '<span class="ri__cn">' + esc(cn) + '</span>' : '') + '</span>');
+    });
+    return out.join('');
+  }
+
+  function relRow(k, inner) {
+    return '<div class="rel__row"><span class="rel__k">' + k + '</span>' +
+      '<span class="rel__v">' + inner + '</span></div>';
+  }
+
+  // 例句里把当前词（含变形）标出来；拼接时逐段转义，避免二次转义
+  function hlText(text, targets) {
+    const list = (targets || []).filter(Boolean).sort(function (a, b) { return b.length - a.length; });
+    if (!text) return '';
+    if (!list.length) return esc(text);
+    const re = new RegExp('\\b(' + list.map(function (t) {
+      return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }).join('|') + ')\\b', 'ig');
+    const parts = String(text).split(re);
+    let out = '';
+    for (let i = 0; i < parts.length; i++) {
+      out += (i % 2) ? '<b class="hl">' + esc(parts[i]) + '</b>' : esc(parts[i]);
+    }
+    return out;
+  }
+
+  function relHTML(w, x) {
+    x = x || {};
     const rows = [];
-    const fam = (w.fam || []).filter(function (x) { return x && x.toLowerCase() !== w.w.toLowerCase(); });
-    if (fam.length) rows.push(relRow('派生', fam));
-    const syn = synonymsOf(w);
-    if (syn.length) rows.push(relRow('同义', syn));
-    const sim = (w.sim || []).filter(Boolean);
-    if (sim.length) rows.push(relRow('形近', sim));
+    if (x.syn && x.syn.length) rows.push(relRow('同近', pairItems(x.syn)));
+    else {
+      const fallback = synonymsOf(w);
+      if (fallback.length) rows.push(relRow('同近', pairItems(fallback)));
+    }
+    if (x.ant && x.ant.length) rows.push(relRow('反义', pairItems(x.ant)));
+    if (x.fam && x.fam.length) rows.push(relRow('同根', pairItems(x.fam)));
+    else if (w.fam && w.fam.length) rows.push(relRow('同根', pairItems(w.fam)));
+    if (x.sim && x.sim.length) rows.push(relRow('形近', pairItems(x.sim)));
+    else if (w.sim && w.sim.length) rows.push(relRow('形近', pairItems(w.sim)));
+    if (x.forms && x.forms.length) rows.push(relRow('变形', pairItems(x.forms)));
+    if (x.coll && x.coll.length) rows.push(relRow('搭配', pairItems(x.coll)));
     if (!rows.length) return '';
     return '<div class="card__rel">' + rows.join('') + '</div>';
+  }
+
+  // 单词卡：英英释义 → 双语例句 → 同近义 / 同根 / 形近 … → 真题例句 → 标签
+  // 词组卡：双语例句 → 构成词 / 近义词组（卡上的「近义」仍是 PDF 原文里的英文说明）
+  function extraHTML(w) {
+    const x = extraOf(w) || {};
+    const isPhrase = w.kind === 'phrase';
+    let html = '';
+
+    if (!isPhrase && x.defEn) {
+      html += '<div class="card__en">' + esc(x.defEn) + '</div>';
+    }
+    if (x.ex && x.ex[0]) {
+      let targets = [w.w].concat(x.forms || []);
+      if (isPhrase) {
+        // 词组可能带 (to do sth.) / … 这类占位，去掉后再匹配原句
+        targets.push(w.w.replace(/\([^)]*\)/g, ' ').replace(/…/g, ' ').replace(/\s+/g, ' ').trim());
+      }
+      html += '<div class="card__exwrap">' +
+        '<div class="card__ex">' + hlText(x.ex[0], targets) + '</div>' +
+        (x.ex[1] ? '<div class="card__excn">' + esc(x.ex[1]) + '</div>' : '') +
+        '</div>';
+    } else if (w.ex) {
+      // 兼容老词库里手写的 ex / exCn
+      html += '<div class="card__rule"></div>' +
+        '<div class="card__ex">' + hlText(w.ex, [w.w]) + '</div>' +
+        (w.exCn ? '<div class="card__excn">' + esc(w.exCn) + '</div>' : '');
+    }
+
+    if (isPhrase) {
+      const rows = [];
+      if (x.parts && x.parts.length) rows.push(relRow('构成', pairItems(x.parts)));
+      if (x.near && x.near.length) rows.push(relRow('同义', pairItems(x.near)));
+      if (rows.length) html += '<div class="card__rel">' + rows.join('') + '</div>';
+    } else {
+      html += relHTML(w, x);
+      if (x.exam && x.exam[0]) {
+        html += '<div class="card__exam">' +
+          '<div class="card__exam-t"><span class="card__exam-k">真题</span>' +
+          esc(x.exam[0]) + '</div>' +
+          (x.exam[1] ? '<div class="card__exam-src">' + esc(x.exam[1]) + '</div>' : '') +
+          '</div>';
+      }
+      const meta = [];
+      (x.tags || []).forEach(function (t) { meta.push(t); });
+      if (x.collins) meta.push('柯林斯' + new Array(x.collins + 1).join('★'));
+      if (meta.length) html += '<div class="card__meta">' + esc(meta.join(' · ')) + '</div>';
+    }
+    return html;
   }
 
   /* ---------- 渲染 ---------- */
@@ -618,11 +710,8 @@ function boot() {
         (w.note ? '<div class="card__note">' +
           '<span class="card__note-k">近义</span>' +
           '<span class="card__note-v">' + esc(w.note) + '</span></div>' : '') +
-        (w.ex ? '<div class="card__rule"></div>' : '') +
-        (w.ex ? '<div class="card__ex">' + esc(w.ex) + '</div>' : '') +
-        (w.exCn ? '<div class="card__excn">' + esc(w.exCn) + '</div>' : '') +
+        extraHTML(w) +
         (w.root ? '<div class="card__root">' + esc(w.root) + '</div>' : '') +
-        (isPhrase ? '' : relHTML(w)) +
       '</div>';
   }
 
@@ -1322,6 +1411,10 @@ function boot() {
     model.words = book.words;
     model.byId = Object.create(null);
     model.words.forEach(function (w) { model.byId[w.id] = w; });
+
+    // 卡片扩展数据（同近义 / 同根 / 形近 / 例句…）在 extra.js，缺失时自动退化
+    model.extra = (typeof CET6_EXTRA !== 'undefined' && CET6_EXTRA && typeof CET6_EXTRA === 'object')
+      ? CET6_EXTRA : Object.create(null);
 
     const deckChange = prepareDecks(prevDeck);
 

@@ -502,6 +502,16 @@ body[data-fs="l"] { --fs: 1.12; }
   color: var(--faint);
 }
 
+/* 数据来源署名（Tatoeba 的 CC BY 要求署名） */
+.sheet__credit {
+  margin: 14px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 1.7;
+  color: #4c5464;
+}
+
 /* ---------------- 已收藏单词表 ---------------- */
 .favlist { margin: 0 0 12px; }
 
@@ -690,3 +700,96 @@ body.mode-fav .card__body { padding-top: calc(104px + var(--safe-t)); }
 /* 设置里的词库切换按钮：词数用小一号字，两个按钮也放得下 */
 .seg__btn b { font-size: 12px; font-weight: 500; color: var(--dim); }
 .seg__btn.is-on b { color: #cbd3e1; }
+
+/* ---------------- v10：卡片扩展信息（英英 / 例句 / 同近义 / 形近 …） ---------------- */
+/* 释义和扩展区之间留一点呼吸，但整体仍控制在一屏内；放不下时卡片正文可滚动 */
+
+.card__en {
+  margin-top: 15px;
+  padding-left: 10px;
+  border-left: 2px solid #2c3442;
+  font-size: calc(13px * var(--fs));
+  line-height: 1.55;
+  color: #8f97a8;
+}
+
+.card__exwrap { margin-top: 15px; }
+
+.card__exwrap .card__ex {
+  font-size: calc(15px * var(--fs));
+  line-height: 1.55;
+  color: #c8cedb;
+}
+
+.card__exwrap .card__excn {
+  margin-top: 4px;
+  font-size: calc(13px * var(--fs));
+  line-height: 1.5;
+  color: #7d8597;
+}
+
+/* 例句里高亮当前词（含变形） */
+.hl {
+  font-weight: 700;
+  color: #ffd166;
+  font-style: normal;
+}
+
+/* 同近义 / 同根 / 形近 这些行：词 + 小一号的中文 */
+.card__rel .rel__v { color: #9aa3b5; }
+.ri { white-space: normal; }
+.ri + .ri::before {
+  content: "·";
+  margin: 0 5px;
+  color: #4c5464;
+}
+.ri__w { color: #cfd5e2; }
+.ri__cn {
+  margin-left: 3px;
+  font-size: calc(11.5px * var(--fs));
+  color: #798193;
+}
+
+/* 真题例句 */
+.card__exam {
+  margin-top: 14px;
+  padding: 9px 11px;
+  border: 1px solid #23272f;
+  border-radius: 10px;
+  background: #14161c;
+}
+
+.card__exam-t {
+  font-size: calc(13px * var(--fs));
+  line-height: 1.6;
+  color: #b9c0cf;
+}
+
+.card__exam-k {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #1d2a44;
+  color: #7aa7ff;
+  font-size: calc(10.5px * var(--fs));
+  vertical-align: 1px;
+}
+
+.card__exam-src {
+  margin-top: 5px;
+  font-size: calc(11px * var(--fs));
+  color: #5b6270;
+}
+
+/* 底部标签：六级 / 考研 / 柯林斯★★ */
+.card__meta {
+  margin-top: 12px;
+  font-size: calc(11.5px * var(--fs));
+  letter-spacing: 0.4px;
+  color: #5b6270;
+}
+
+/* 词组卡：近义说明和扩展区之间别叠两层分割线 */
+.card__note + .card__exwrap { margin-top: 12px; }
+.card__body--phrase .card__rel { margin-top: 14px; }
