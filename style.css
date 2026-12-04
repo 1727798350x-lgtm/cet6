@@ -782,14 +782,6 @@ body.mode-fav .card__body { padding-top: calc(104px + var(--safe-t)); }
   color: #5b6270;
 }
 
-/* 底部标签：六级 / 考研 / 柯林斯★★ */
-.card__meta {
-  margin-top: 12px;
-  font-size: calc(11.5px * var(--fs));
-  letter-spacing: 0.4px;
-  color: #5b6270;
-}
-
 /* 词组卡：近义说明和扩展区之间别叠两层分割线 */
 .card__note + .card__exwrap { margin-top: 12px; }
 .card__body--phrase .card__rel { margin-top: 14px; }

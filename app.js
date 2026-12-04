@@ -10,6 +10,7 @@
 /* ---------------- 常量 ---------------- */
 const KEY = 'cet6_progress_v1';
 const POS_KEY = 'cet6_pos_v1';   // 断点：上次看到的是哪张卡（单独存，滑动时写，体积很小）
+const RESET_KEY = 'cet6_progress_reset_20261204';   // 换 1500 词后一次性清零已滑过
 const CHUNK = 24;
 
 // 词库写在 words.js：CET6_BOOKS = [{id,name,kind,total,source,words:[...]}, ...]。
@@ -372,6 +373,18 @@ function boot() {
     } catch (e) { /* 忽略 */ }
   }
 
+  // 换《六级核心1500词》后的一次性清理：只清零「已滑过」和学习统计，
+  // 收藏、词库选择、设置都保留。
+  function resetProgressOnce() {
+    try { if (localStorage.getItem(RESET_KEY) === '1') return; } catch (e) { return; }
+    model.state.words = {};
+    model.state.stats = defaultState().stats;
+    clearSavedPos();
+    if (saveState(model.state)) {
+      try { localStorage.setItem(RESET_KEY, '1'); } catch (e) { /* 忽略 */ }
+    }
+  }
+
   /* ---------- 发音 ---------- */
   const audio = {
     ready: false,
@@ -653,10 +666,6 @@ function boot() {
           (x.exam[1] ? '<div class="card__exam-src">' + esc(x.exam[1]) + '</div>' : '') +
           '</div>';
       }
-      const meta = [];
-      (x.tags || []).forEach(function (t) { meta.push(t); });
-      if (x.collins) meta.push('柯林斯' + new Array(x.collins + 1).join('★'));
-      if (meta.length) html += '<div class="card__meta">' + esc(meta.join(' · ')) + '</div>';
     }
     return html;
   }
@@ -1403,6 +1412,7 @@ function boot() {
 
     model.today = todayStr();
     model.state = loadState();
+    resetProgressOnce();
     const prevDeck = model.state.deck || model.state.book || '';
 
     // 选当前词库：上次用的那本；没有 / 已删除就回到第一本
